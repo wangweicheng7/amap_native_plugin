@@ -1,11 +1,9 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-
 import 'amap_native_plugin_platform_interface.dart';
 
-/// An implementation of [AmapNativePluginPlatform] that uses method channels.
 class MethodChannelAmapNativePlugin extends AmapNativePluginPlatform {
-  /// The method channel used to interact with the native platform.
   @visibleForTesting
   final methodChannel = const MethodChannel('amap_native_plugin');
 
@@ -13,33 +11,73 @@ class MethodChannelAmapNativePlugin extends AmapNativePluginPlatform {
   Future<void> init({
     String? androidApiKey,
     String? iosApiKey,
-    bool androidPrivacyShown = true,
-    bool androidPrivacyAgreed = true,
-  }) async {
-    await methodChannel.invokeMethod<void>('init', <String, Object?>{
-      'androidApiKey': androidApiKey,
-      'iosApiKey': iosApiKey,
-      'androidPrivacyShown': androidPrivacyShown,
-      'androidPrivacyAgreed': androidPrivacyAgreed,
-    });
+    String? ohosApiKey,
+    bool privacyShown = false,
+    bool privacyAgreed = false,
+  }) => methodChannel.invokeMethod<void>('init', <String, Object?>{
+    'androidApiKey': androidApiKey,
+    'iosApiKey': iosApiKey,
+    'ohosApiKey': ohosApiKey,
+    'privacyShown': privacyShown,
+    'privacyAgreed': privacyAgreed,
+    'androidPrivacyShown': privacyShown,
+    'androidPrivacyAgreed': privacyAgreed,
+  });
+
+  static int _nextRequest = 0;
+
+  Future<T?> _search<T>(
+    String method,
+    Map<String, Object?> arguments,
+    Duration timeout,
+  ) {
+    final requestId =
+        'search_${DateTime.now().microsecondsSinceEpoch}_${_nextRequest++}';
+    return methodChannel
+        .invokeMethod<T>(method, {
+          ...arguments,
+          'requestId': requestId,
+          'timeoutMs': timeout.inMilliseconds,
+        })
+        .timeout(
+          timeout,
+          onTimeout: () {
+            unawaited(
+              methodChannel
+                  .invokeMethod<void>('cancelSearch', {'requestId': requestId})
+                  .catchError((Object _) {}),
+            );
+            throw PlatformException(
+              code: 'timeout',
+              message: 'AMap search timed out.',
+            );
+          },
+        );
   }
 
   @override
-  Future<List<Map<Object?, Object?>>> searchPlaces(
-    String keyword, {
-    double? latitude,
-    double? longitude,
-  }) async {
-    final results = await methodChannel.invokeListMethod<Object?>(
-      'searchPlaces',
-      <String, Object?>{
+  Future<List<Object?>> searchPlaces({
+    required String keyword,
+    Map<String, Object?>? location,
+    String? city,
+    bool cityLimit = false,
+    required Duration timeout,
+  }) async =>
+      await _search<List<Object?>>('searchPlaces', {
         'keyword': keyword,
-        'latitude': latitude,
-        'longitude': longitude,
-      },
-    );
-    return (results ?? const <Object?>[])
-        .whereType<Map<Object?, Object?>>()
-        .toList(growable: false);
-  }
+        'location': location,
+        'city': city,
+        'cityLimit': cityLimit,
+      }, timeout) ??
+      const [];
+
+  @override
+  Future<Map<Object?, Object?>?> reverseGeocode({
+    required Map<String, Object?> position,
+    required double radiusMeters,
+    required Duration timeout,
+  }) => _search<Map<Object?, Object?>>('reverseGeocode', {
+    'position': position,
+    'radiusMeters': radiusMeters,
+  }, timeout);
 }
